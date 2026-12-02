@@ -237,6 +237,9 @@ h2 { margin: 0 0 .75rem; }
 .review-actions .muted { margin: 0; flex: 1 1 100%; }
 .review-settings { display: grid; gap: .8rem; }
 .review-settings > label { display: grid; gap: .35rem; }
+.review-settings > label:has(input[type="radio"]) { display: flex; align-items: center; }
+.review-settings input[type="radio"] { width: auto; margin-right: .5rem; }
+.review-error { color: #ffcf9c; font-weight: 700; }
 .review-settings input[type="number"] { width: min(100%, 12rem); min-height: 44px; padding: .4rem; }
 .review-setting-rule { display: flex; align-items: flex-start; gap: .65rem; padding: .45rem; min-height: 44px; }
 .review-setting-rule input { flex: none; width: 1.2rem; height: 1.2rem; margin-top: .2rem; }

@@ -3,7 +3,7 @@
   const live = document.getElementById('live');
   const connection = document.getElementById('connection');
   const route = new URLSearchParams(location.search);
-  let room = route.get('room') || 'default';
+  let room = route.get('room') || `custom-${crypto.randomUUID().slice(0, 8)}`;
   const invite = route.get('invite');
   let session = null;
   let terminal = false;
@@ -346,7 +346,7 @@
     try {
       const response = await fetch('/game/join', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({room, name, token, bots})
+        body: JSON.stringify({room, name, token, bots, custom: !route.has('legacy'), requireExisting: route.has('room') && !route.has('legacy')})
       });
       if (!response.ok) {
         const message = (await response.text()).trim();
@@ -627,6 +627,7 @@
       }
       event.detail.parameters.settings = JSON.stringify({
         handSize, revealEvery,
+        cadence: form.querySelector('[name="cadence"]:checked')?.value || undefined,
         initialRules: Array.from(form.querySelectorAll('[data-initial-rule]:checked'), input => input.value)
       });
       const feedback = document.getElementById('review-settings-feedback');
@@ -696,6 +697,12 @@
 
   const form = document.getElementById('join-form');
   const endlessForm = document.getElementById('endless-form');
+  if (!route.has('room')) form.elements.room.value = room;
+  else {
+    form.closest('.panel').querySelector('h2').textContent = 'Join room';
+    form.querySelector('button[type=submit]').textContent = 'Join room';
+    form.elements.bots.closest('label').hidden = true;
+  }
   form.elements.name.value = sessionStorage.getItem(`${key()}:name`) || '';
   if (invite) {
     form.closest('.panel').querySelector('h2').textContent = 'Join live Endless game';

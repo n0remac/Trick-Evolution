@@ -425,7 +425,7 @@ func endlessRoundLength(state MatchState) int {
 }
 
 func eligibleEndlessRule(state MatchState, catalog Catalog, id RuleID) ([]RuleInstance, bool) {
-	if id == RuleFirstTo5 || id == RuleFirstTo21 || id == RuleWinOnBid {
+	if state.Config.Mode == ModeEndless && (id == RuleFirstTo5 || id == RuleFirstTo21 || id == RuleWinOnBid) {
 		if state.Round < 9 {
 			return nil, false
 		}
@@ -434,7 +434,7 @@ func eligibleEndlessRule(state MatchState, catalog Catalog, id RuleID) ([]RuleIn
 			return nil, false
 		}
 	}
-	if id == RulePartnership || id == RuleAuction {
+	if state.Config.Mode == ModeEndless && (id == RulePartnership || id == RuleAuction) {
 		if state.Round < 6 || len(state.Seats) != 4 {
 			if id == RulePartnership || state.Round < 6 {
 				return nil, false
@@ -676,6 +676,9 @@ func applyEndlessRule(state *MatchState, catalog Catalog, id RuleID) bool {
 // Remove a live evolution only between hands. A dependent rule must first be
 // removed or replaced; history stays in the field for replay and review.
 func stepRemoveRule(state MatchState, action Action, seatIndex int, catalog Catalog) (MatchState, []Event, error) {
+	if state.Config.Mode == ModeCustom {
+		return state, nil, transitionError(ErrWrongPhase, "custom rules can only be added at scheduled boundaries")
+	}
 	if state.Phase != PhaseHandComplete && state.Phase != PhaseAwaitingChoice {
 		return state, nil, transitionError(ErrWrongPhase, "rules can be removed only between hands")
 	}
@@ -776,7 +779,7 @@ func settleEndlessBoundary(state *MatchState, catalog Catalog) error {
 }
 
 func stepChooseRule(state MatchState, action Action, seatIndex int, catalog Catalog) (MatchState, []Event, error) {
-	if state.Config.Mode != ModeEndless || state.Phase != PhaseAwaitingChoice {
+	if (state.Config.Mode != ModeEndless && state.Config.Mode != ModeCustom) || state.Phase != PhaseAwaitingChoice {
 		return state, nil, transitionError(ErrWrongPhase, "no rule choice is pending")
 	}
 	if seatIndex != 0 {

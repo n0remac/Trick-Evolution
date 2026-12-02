@@ -101,18 +101,20 @@ const stateExpression = `(() => {
 func main() { os.Exit(runMain()) }
 
 func runMain() int {
-	mode := flag.String("mode", "smoke", "smoke, target-smoke, bidding-smoke, lifecycle-smoke, rules-smoke, invite-smoke, bot-smoke, 3d-smoke, or full")
+	mode := flag.String("mode", "smoke", "smoke, custom-smoke, matching-smoke, target-smoke, bidding-smoke, lifecycle-smoke, rules-smoke, invite-smoke, bot-smoke, 3d-smoke, or full")
 	browserPath := flag.String("browser", "", "Chromium/Chrome executable (auto-detected if empty)")
 	artifactRoot := flag.String("artifacts", "artifacts/browser-e2e", "directory for run reports and failure artifacts")
 	timeLimit := flag.Duration("timeout", 0, "overall time bound (default: 45s smoke, 150s full)")
 	flag.Parse()
-	if *mode != "smoke" && *mode != "target-smoke" && *mode != "bidding-smoke" && *mode != "lifecycle-smoke" && *mode != "rules-smoke" && *mode != "invite-smoke" && *mode != "bot-smoke" && *mode != "3d-smoke" && *mode != "full" {
+	if *mode != "smoke" && *mode != "custom-smoke" && *mode != "matching-smoke" && *mode != "target-smoke" && *mode != "bidding-smoke" && *mode != "lifecycle-smoke" && *mode != "rules-smoke" && *mode != "invite-smoke" && *mode != "bot-smoke" && *mode != "3d-smoke" && *mode != "full" {
 		fmt.Fprintln(os.Stderr, "-mode must be smoke, target-smoke, bidding-smoke, lifecycle-smoke, rules-smoke, invite-smoke, bot-smoke, 3d-smoke, or full")
 		return 2
 	}
 	if *timeLimit == 0 {
 		if *mode == "full" {
 			*timeLimit = 180 * time.Second
+		} else if *mode == "custom-smoke" || *mode == "matching-smoke" {
+			*timeLimit = 120 * time.Second
 		} else if *mode == "rules-smoke" || *mode == "target-smoke" || *mode == "bidding-smoke" || *mode == "lifecycle-smoke" || *mode == "invite-smoke" {
 			*timeLimit = 75 * time.Second
 		} else {
@@ -158,7 +160,7 @@ func (r *runner) run(explicitBrowser string) error {
 	}
 	var server *gameui.Server
 	var err error
-	if r.mode == "3d-smoke" || r.mode == "rules-smoke" {
+	if r.mode == "3d-smoke" || r.mode == "rules-smoke" || r.mode == "custom-smoke" || r.mode == "invite-smoke" || r.mode == "matching-smoke" {
 		server, err = gameui.NewServerWithBotOptions(domain.DefaultConfig(), shuffle, gameui.BotOptions{Mode: gameui.BotModeHeuristic})
 	} else if r.mode == "target-smoke" {
 		cfg := domain.DefaultConfig()
@@ -176,6 +178,9 @@ func (r *runner) run(explicitBrowser string) error {
 	if err != nil {
 		return err
 	}
+	if r.mode == "matching-smoke" {
+		server.SetDealDelay(12 * time.Second)
+	}
 	r.server = server
 	r.httpServer = httptest.NewServer(server.Handler())
 	executable, err := browserBinary(explicitBrowser)
@@ -186,7 +191,10 @@ func (r *runner) run(explicitBrowser string) error {
 	if err != nil {
 		return err
 	}
-	address := r.httpServer.URL + "/game?room=d1-browser"
+	address := r.httpServer.URL + "/game?room=d1-browser&legacy=1"
+	if r.mode == "custom-smoke" || r.mode == "matching-smoke" {
+		address = r.httpServer.URL + "/game"
+	}
 	if r.mode == "invite-smoke" {
 		address = r.httpServer.URL + "/game"
 	}
@@ -196,6 +204,12 @@ func (r *runner) run(explicitBrowser string) error {
 	}
 	if r.mode == "rules-smoke" {
 		return r.rulesSmoke()
+	}
+	if r.mode == "custom-smoke" {
+		return r.customSmoke()
+	}
+	if r.mode == "matching-smoke" {
+		return r.matchingSmoke()
 	}
 	if r.mode == "invite-smoke" {
 		return r.inviteSmoke()

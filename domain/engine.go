@@ -136,7 +136,7 @@ func stepEndGame(state MatchState, action Action, seatIndex int, hostOnly bool) 
 }
 
 func stepStartHand(state MatchState, action Action, seatIndex int, resolved RuleResolution) (MatchState, []Event, error) {
-	if state.Phase != PhaseHandComplete || state.Config.Mode == ModeFinite && targetForRules(resolved) == 0 && state.CompletedHands >= state.Config.MaxHands {
+	if state.Phase != PhaseHandComplete || state.Config.Mode != ModeEndless && targetForRules(resolved) == 0 && state.CompletedHands >= state.Config.MaxHands {
 		return state, nil, transitionError(ErrWrongPhase, "a new hand cannot start now")
 	}
 	if seatIndex != 0 {
@@ -417,6 +417,21 @@ func stepPlay(state MatchState, action Action, seatIndex int, catalog Catalog, r
 		next.Phase = PhaseGameComplete
 		events = append(events, Event{Kind: EventHandCompleted, Revision: next.Revision, Hand: next.HandNumber},
 			Event{Kind: EventGameCompleted, Revision: next.Revision, Hand: next.HandNumber, Winners: matchWinners(next)})
+		return next, events, nil
+	}
+	if next.Config.Mode == ModeCustom {
+		next.CompletedHands++
+		if next.Config.Cadence == CadenceScheduled && next.CompletedHands%next.Config.RevealEvery == 0 {
+			next.DraftOptions = customOptions(next, catalog)
+			if len(next.DraftOptions) > 0 {
+				next.PendingBoundaryID = fmt.Sprintf("hand:%d", next.CompletedHands)
+				next.Phase = PhaseAwaitingChoice
+				next.TableCue = fmt.Sprintf("After hand %d: host chooses a rule or skips.", next.CompletedHands)
+			} else {
+				next.TableCue = "No eligible rule is available; play continues."
+			}
+		}
+		events = append(events, Event{Kind: EventHandCompleted, Revision: next.Revision, Hand: next.HandNumber})
 		return next, events, nil
 	}
 	var revealed *RuleInstance

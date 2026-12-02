@@ -22,7 +22,7 @@ func rulesReviewContent(message serverMessage, seat domain.SeatID, catalog domai
 	if message.View != nil {
 		public := message.View.Public
 		if public.HandSize > 0 && public.MaxHands > 0 && public.RevealEvery > 0 {
-			config = domain.Config{Mode: public.Mode, HandSize: public.HandSize, MaxHands: public.MaxHands, RevealEvery: public.RevealEvery, InitialRules: public.InitialRules}
+			config = domain.Config{Mode: public.Mode, Cadence: public.Cadence, HandSize: public.HandSize, MaxHands: public.MaxHands, RevealEvery: public.RevealEvery, InitialRules: public.InitialRules}
 		}
 	}
 	starting, err := domain.StartingRules(config, catalog)
@@ -60,12 +60,26 @@ func rulesReviewContent(message serverMessage, seat domain.SeatID, catalog domai
 		return h.Section(nodes...)
 	}
 	intro := "These rules apply before the first hand."
+	setupError := error(nil)
+	preview := ""
+	if lobby {
+		count := len(message.Seats)
+		if count < 2 {
+			count = 2
+		}
+		setupError = domain.ValidateInitialSetup(config, count, catalog)
+		if setupError == nil {
+			if plan, err := domain.HandPlanForRules(config, count, starting); err == nil {
+				preview = fmt.Sprintf("First hand: %d cards per player and %d tricks with %d seats.", plan.DealSize, plan.Tricks, count)
+			}
+		}
+	}
 	if !lobby {
 		intro = fmt.Sprintf("Hand %d · %d completed", message.View.Public.HandNumber, message.View.Public.CompletedHands)
 	}
 	actions := []*h.Node{h.Class("review-actions")}
 	if lobby && host {
-		start := []*h.Node{h.Id("review-start-wrap"), h.Attr("hidden", ""), h.Form(h.Id("review-start-form"), h.Attr("ws-send", ""), h.Input(h.Type("hidden"), h.Name("type"), h.Value("start")), h.Input(h.Type("hidden"), h.Name("revision"), h.Value("0")), reviewStartButton(len(message.Seats) < 2))}
+		start := []*h.Node{h.Id("review-start-wrap"), h.Attr("hidden", ""), h.Form(h.Id("review-start-form"), h.Attr("ws-send", ""), h.Input(h.Type("hidden"), h.Name("type"), h.Value("start")), h.Input(h.Type("hidden"), h.Name("revision"), h.Value("0")), reviewStartButton(len(message.Seats) < 2 || setupError != nil))}
 		actions = append(actions, h.Div(start...))
 	}
 	if lobby && !host && len(message.Seats) > 0 {
@@ -80,8 +94,10 @@ func rulesReviewContent(message serverMessage, seat domain.SeatID, catalog domai
 		h.Id("rules-review-content"), h.Class("review-content"), h.Attr("hx-swap-oob", "outerHTML"),
 		h.Attr("data-kind", message.Type), h.Attr("data-update", fmt.Sprint(message.Sequence)), h.Attr("data-host", fmt.Sprint(host)),
 		h.P(h.Class("review-context"), h.T(intro)),
+		h.P(h.Class("review-context"), h.T(preview)),
+		setupWarning(setupError),
 		h.NewNode("div", tabNodes),
-		panel("current", defaultTab != "current", renderCurrentRules(current, catalog, lobby, message.View)),
+		panel("current", defaultTab != "current", renderCurrentRules(current, catalog, lobby, message.View, config.Mode)),
 		panel("starting", defaultTab != "starting", renderStartingRules(starting, catalog, config, lobby, host, message.SettingsStatus)),
 		panel("changes", defaultTab != "changes", renderRuleChanges(current, catalog)),
 		h.Div(actions...),
@@ -96,7 +112,14 @@ func reviewStartButton(disabled bool) *h.Node {
 	return h.Button(nodes...)
 }
 
-func renderCurrentRules(resolved domain.RuleResolution, catalog domain.Catalog, lobby bool, view *domain.PlayerView) *h.Node {
+func setupWarning(err error) *h.Node {
+	if err == nil {
+		return h.Span()
+	}
+	return h.P(h.Class("review-error"), h.Role("alert"), h.T("Cannot start: "+err.Error()))
+}
+
+func renderCurrentRules(resolved domain.RuleResolution, catalog domain.Catalog, lobby bool, view *domain.PlayerView, mode domain.MatchMode) *h.Node {
 	title := "Rules in effect now"
 	if lobby {
 		title = "Rules ready for the first hand"
@@ -120,7 +143,6 @@ func renderCurrentRules(resolved domain.RuleResolution, catalog domain.Catalog, 
 					}
 				}
 			}
-			mode := domain.ModeFinite
 			if view != nil {
 				mode = view.Public.Mode
 			}
@@ -179,8 +201,23 @@ func renderSettings(config domain.Config, catalog domain.Catalog, settingsStatus
 		h.Input(h.Type("hidden"), h.Name("type"), h.Value("configure")), h.Input(h.Type("hidden"), h.Name("revision"), h.Value("0")), h.Input(h.Type("hidden"), h.Name("settings"), h.Value("")),
 		h.Label(h.T("Cards per player"), h.Input(h.Type("number"), h.Attr("data-setting", "hand-size"), h.Attr("min", "1"), h.Attr("max", "26"), h.Value(fmt.Sprint(config.HandSize)))),
 		h.P(h.Class("muted"), h.T("Expanded Hand adds two cards per player. The full deal must fit 52 cards; Keep One Card needs at least two cards per player.")),
-		h.Label(h.T("Completed hands between reveals"), h.Input(h.Type("number"), h.Attr("data-setting", "reveal-every"), h.Attr("min", "1"), h.Attr("max", "100"), h.Value(fmt.Sprint(config.RevealEvery)))),
 	}
+	if config.Mode == domain.ModeCustom {
+		fixed, scheduled := []*h.Node{h.Type("radio"), h.Name("cadence"), h.Value(string(domain.CadenceFixed))}, []*h.Node{h.Type("radio"), h.Name("cadence"), h.Value(string(domain.CadenceScheduled))}
+		if config.Cadence == domain.CadenceScheduled {
+			scheduled = append(scheduled, h.Attr("checked", ""))
+		} else {
+			fixed = append(fixed, h.Attr("checked", ""))
+		}
+		nodes = append(nodes, h.H3(h.T("Rule cadence")), h.Label(h.Input(fixed...), h.T("Fixed rules")), h.P(h.Class("muted"), h.T("Selected rules stay in effect for the entire game.")), h.Label(h.Input(scheduled...), h.T("Add rules every N hands")), h.P(h.Class("muted"), h.T("The first choice is due after N completed hands, before the next deal or auction. The interval counts completed deals, regardless of score milestones. The host may skip.")))
+	} else {
+		nodes = append(nodes, h.P(h.Class("muted"), h.T("Rules reveal automatically after the configured number of completed hands.")))
+	}
+	intervalLabel := "Completed hands between reveals"
+	if config.Mode == domain.ModeCustom {
+		intervalLabel = "Hands between rule additions"
+	}
+	nodes = append(nodes, h.Label(h.T(intervalLabel), h.Input(h.Type("number"), h.Attr("data-setting", "reveal-every"), h.Attr("min", "1"), h.Attr("max", "100"), h.Value(fmt.Sprint(config.RevealEvery)))))
 	for _, group := range reviewCategories {
 		choices := []*h.Node{}
 		for _, d := range catalog.Definitions {
@@ -248,6 +285,9 @@ func renderEffectiveRule(rule domain.ResolvedRule, definition domain.RuleDefinit
 }
 
 func modeEffectDescription(e domain.EffectiveEffect, mode domain.MatchMode) string {
+	if mode == domain.ModeCustom && e.Mechanic == domain.MechanicReveal {
+		return "Custom rule additions follow the cadence chosen by the host."
+	}
 	if mode == domain.ModeEndless {
 		switch e.Mechanic {
 		case domain.MechanicHandLimit:

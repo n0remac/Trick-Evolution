@@ -38,6 +38,24 @@ var endlessFollowUps = map[RuleID][]RuleID{
 
 var endlessStarters = []RuleID{RuleSpadesTrump, RulePitchTrump, RuleAvoidHearts, RuleGamePoint, RuleLastTrickBonus}
 
+// Custom uses the same curated edges without Endless round gates or automatic changes.
+func customOptions(state MatchState, catalog Catalog) []RuleID {
+	draw := endlessDrawPosition(state)
+	seen := map[RuleID]bool{}
+	options := make([]RuleID, 0, 3)
+	for _, id := range append(endlessFollowUpChoices(state, catalog), endlessStarters...) {
+		if seen[id] || !endlessCandidate(state, catalog, draw, id) {
+			continue
+		}
+		seen[id] = true
+		options = append(options, id)
+		if len(options) == 3 {
+			break
+		}
+	}
+	return options
+}
+
 func endlessDrawPosition(state MatchState) map[RuleID]int {
 	position := make(map[RuleID]int, len(state.RuleDraw))
 	for i, id := range state.RuleDraw {

@@ -27,6 +27,7 @@ import (
 
 const roomIdleTTL = 2 * time.Hour
 const automaticDealDelay = 2300 * time.Millisecond
+const customDraftTimeout = 45 * time.Second
 
 var roomPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,40}$`)
 var actionPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)
@@ -34,19 +35,21 @@ var actionPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)
 type shuffleFactory func() domain.ShuffleSource
 
 type Server struct {
-	mu         sync.Mutex
-	mergeMu    sync.Mutex
-	rooms      map[string]*room
-	redirects  map[string]string // Closed solo room to current shared room.
-	catalog    domain.Catalog
-	config     domain.Config
-	shuffle    shuffleFactory
-	botDelay   time.Duration
-	dealDelay  time.Duration
-	botOptions BotOptions
-	now        func() time.Time
-	done       chan struct{}
-	closeOnce  sync.Once
+	mu             sync.Mutex
+	mergeMu        sync.Mutex
+	rooms          map[string]*room
+	redirects      map[string]string // Closed solo room to current shared room.
+	catalog        domain.Catalog
+	config         domain.Config
+	shuffle        shuffleFactory
+	botDelay       time.Duration
+	dealDelay      time.Duration
+	draftTimeout   time.Duration
+	botOptions     BotOptions
+	now            func() time.Time
+	done           chan struct{}
+	closeOnce      sync.Once
+	newRoomsCustom bool
 }
 
 type participant struct {
@@ -83,6 +86,7 @@ type room struct {
 	sequence       uint64 // Monotonic for lobby changes and same-revision reconnects.
 	dealReadyAt    time.Time
 	dealScheduled  uint64
+	draftScheduled uint64
 	pendingReview  domain.RuleID
 	inviteToken    string
 }
@@ -151,6 +155,7 @@ func NewServer() *Server {
 	if err != nil {
 		panic(err)
 	}
+	s.newRoomsCustom = true
 	return s
 }
 
@@ -191,7 +196,7 @@ func NewServerWithBotOptions(config domain.Config, shuffle func() domain.Shuffle
 	if options.SeedFactory == nil {
 		options.SeedFactory = randomSeed
 	}
-	s := &Server{rooms: make(map[string]*room), redirects: make(map[string]string), catalog: catalog, config: config, shuffle: shuffle, botDelay: defaultBotDelay, dealDelay: automaticDealDelay, botOptions: options, now: time.Now, done: make(chan struct{})}
+	s := &Server{rooms: make(map[string]*room), redirects: make(map[string]string), catalog: catalog, config: config, shuffle: shuffle, botDelay: defaultBotDelay, dealDelay: automaticDealDelay, draftTimeout: customDraftTimeout, botOptions: options, now: time.Now, done: make(chan struct{})}
 	go s.cleanupLoop()
 	return s, nil
 }
@@ -209,6 +214,13 @@ func (s *Server) Close() {
 		}
 		s.mu.Unlock()
 	})
+}
+
+// SetDealDelay sets the between-hand pause for a local server before players join.
+func (s *Server) SetDealDelay(delay time.Duration) {
+	if delay > 0 {
+		s.dealDelay = delay
+	}
 }
 
 func (s *Server) cleanupLoop() {
@@ -270,8 +282,9 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1024)
 	var request struct {
-		Room, Name, Token string
-		Bots              int
+		Room, Name, Token       string
+		Bots                    int
+		Custom, RequireExisting bool
 	}
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -313,13 +326,22 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 	}
 	gameRoom := s.rooms[request.Room]
 	if gameRoom == nil {
+		if request.RequireExisting {
+			s.mu.Unlock()
+			http.Error(w, "room is closed", http.StatusGone)
+			return
+		}
 		if request.Token != "" {
 			s.mu.Unlock()
 			http.Error(w, "room is closed", http.StatusGone)
 			return
 		}
 		roomContext, cancel := context.WithCancel(context.Background())
-		gameRoom = &room{id: request.Room, config: s.config, clients: make(map[domain.SeatID]*client), seen: make(map[domain.SeatID]map[string]acceptedCommand), lastActivity: s.now(), server: s, botWake: make(chan struct{}, 1), done: make(chan struct{}), ctx: roomContext, cancel: cancel}
+		roomConfig := s.config
+		if request.Custom || s.newRoomsCustom {
+			roomConfig.Mode, roomConfig.Cadence = domain.ModeCustom, domain.CadenceFixed
+		}
+		gameRoom = &room{id: request.Room, config: roomConfig, clients: make(map[domain.SeatID]*client), seen: make(map[domain.SeatID]map[string]acceptedCommand), lastActivity: s.now(), server: s, botWake: make(chan struct{}, 1), done: make(chan struct{}), ctx: roomContext, cancel: cancel}
 		s.rooms[request.Room] = gameRoom
 	}
 	gameRoom.mu.Lock()
@@ -656,6 +678,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		go s.reconcileEndless()
 	}
 	gameRoom.scheduleAutomaticDeal()
+	gameRoom.scheduleDraftTimeout()
 	c.readPump()
 }
 
@@ -773,6 +796,7 @@ func decodeCommand(data []byte, html bool) (command, error) {
 			Bid        string          `json:"bid"`
 			BoundaryID string          `json:"boundaryId"`
 			Settings   string          `json:"settings"`
+			Cadence    string          `json:"cadence"`
 			Revision   string          `json:"revision"`
 			Headers    json.RawMessage `json:"HEADERS"`
 		}
@@ -953,12 +977,17 @@ func (r *room) handleCommand(c *client, cmd command) {
 			configErr = errors.New("only the host can edit game rules")
 		} else if cmd.Type == "reset_rules" {
 			updated = r.server.config
+			updated.Mode = r.config.Mode
+			if updated.Mode == domain.ModeCustom {
+				updated.Cadence = domain.CadenceFixed
+			}
 			configErr = domain.ValidateInitialSetup(updated, len(r.seats), r.server.catalog)
 		} else {
 			var settings struct {
-				HandSize     int             `json:"handSize"`
-				RevealEvery  int             `json:"revealEvery"`
-				InitialRules []domain.RuleID `json:"initialRules"`
+				HandSize     int                `json:"handSize"`
+				RevealEvery  int                `json:"revealEvery"`
+				InitialRules []domain.RuleID    `json:"initialRules"`
+				Cadence      domain.RuleCadence `json:"cadence"`
 			}
 			decoder := json.NewDecoder(strings.NewReader(cmd.Settings))
 			decoder.DisallowUnknownFields()
@@ -968,7 +997,10 @@ func (r *room) handleCommand(c *client, cmd command) {
 				}
 			}
 			if configErr == nil {
-				updated = domain.Config{HandSize: settings.HandSize, RevealEvery: settings.RevealEvery, MaxHands: r.config.MaxHands, InitialRules: settings.InitialRules}
+				updated = domain.Config{Mode: r.config.Mode, Cadence: r.config.Cadence, HandSize: settings.HandSize, RevealEvery: settings.RevealEvery, MaxHands: r.config.MaxHands, InitialRules: settings.InitialRules}
+				if updated.Mode == domain.ModeCustom && settings.Cadence != "" {
+					updated.Cadence = settings.Cadence
+				}
 				configErr = domain.ValidateInitialSetup(updated, len(r.seats), r.server.catalog)
 			}
 		}
@@ -993,28 +1025,40 @@ func (r *room) handleCommand(c *client, cmd command) {
 		r.publishLocked()
 		return
 	}
-	if cmd.Type == "add_bot" {
+	if cmd.Type == "add_bot" || cmd.Type == "remove_bot" {
 		code, detail := "", ""
+		lastBot := -1
+		for i, seat := range r.seats {
+			if seat.Bot {
+				lastBot = i
+			}
+		}
 		switch {
 		case r.state != nil:
 			code, detail = "wrong_phase", "bots can only be added in the lobby"
 		case r.seats[0].ID != c.seat:
-			code, detail = "not_host", "only the host can add bots"
-		case len(r.seats) >= 4:
+			code, detail = "not_host", "only the host can change bots"
+		case cmd.Type == "add_bot" && len(r.seats) >= 4:
 			code, detail = "room_full", "room already has four seats"
+		case cmd.Type == "remove_bot" && lastBot < 0:
+			code, detail = "no_bot", "there is no bot seat"
 		}
 		if code != "" {
 			r.mu.Unlock()
 			c.enqueue(serverMessage{Type: "error", ID: cmd.ID, Code: code, Message: detail})
 			return
 		}
-		botNumber := 1
-		for _, seat := range r.seats {
-			if seat.Bot {
-				botNumber++
+		if cmd.Type == "remove_bot" {
+			r.seats = append(r.seats[:lastBot], r.seats[lastBot+1:]...)
+		} else {
+			botNumber := 1
+			for _, seat := range r.seats {
+				if seat.Bot {
+					botNumber++
+				}
 			}
+			r.seats = append(r.seats, participant{ID: domain.SeatID(fmt.Sprintf("bot:%d", botNumber)), Name: fmt.Sprintf("Bot %d", botNumber), Bot: true})
 		}
-		r.seats = append(r.seats, participant{ID: domain.SeatID(fmt.Sprintf("bot:%d", botNumber)), Name: fmt.Sprintf("Bot %d", botNumber), Bot: true})
 		r.lastActivity = r.server.now()
 		if r.seen[c.seat] == nil {
 			r.seen[c.seat] = make(map[string]acceptedCommand)
@@ -1162,7 +1206,7 @@ func (r *room) handleCommand(c *client, cmd command) {
 	}
 	r.recordPublicEventsLocked(r.state, events)
 	r.markDealBoundaryLocked(events)
-	if cmd.Type == "choose_rule" && cmd.Rule != "" {
+	if cmd.Type == "choose_rule" && cmd.Rule != "" && r.config.Mode != domain.ModeCustom {
 		r.pendingReview = cmd.Rule
 	}
 	if cmd.Type == "next" {
@@ -1197,6 +1241,7 @@ func (r *room) handleCommand(c *client, cmd command) {
 	}
 	r.publishLocked()
 	r.scheduleAutomaticDeal()
+	r.scheduleDraftTimeout()
 	if launchWorker {
 		go r.runBots()
 	}

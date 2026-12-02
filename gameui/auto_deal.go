@@ -59,6 +59,46 @@ func (r *room) scheduleAutomaticDeal() {
 	}()
 }
 
+func (r *room) scheduleDraftTimeout() {
+	r.mu.Lock()
+	if r.closed || r.state == nil || r.state.Config.Mode != domain.ModeCustom || r.state.Phase != domain.PhaseAwaitingChoice {
+		r.mu.Unlock()
+		return
+	}
+	revision := r.state.Revision
+	if r.draftScheduled == revision {
+		r.mu.Unlock()
+		return
+	}
+	r.draftScheduled = revision
+	r.mu.Unlock()
+	go func() {
+		timer := time.NewTimer(r.server.draftTimeout)
+		defer timer.Stop()
+		select {
+		case <-r.done:
+			return
+		case <-timer.C:
+		}
+		r.dispatchMu.Lock()
+		defer r.dispatchMu.Unlock()
+		r.mu.Lock()
+		if r.closed || r.state == nil || r.state.Revision != revision || r.state.Phase != domain.PhaseAwaitingChoice {
+			r.mu.Unlock()
+			return
+		}
+		next, events, err := domain.Step(*r.state, domain.Action{Kind: domain.ActionChooseRule, Seat: r.seats[0].ID, BoundaryID: r.state.PendingBoundaryID}, r.server.catalog)
+		if err != nil {
+			r.mu.Unlock()
+			return
+		}
+		r.state, r.lastEvents, r.lastActivity = &next, events, r.server.now()
+		r.mu.Unlock()
+		r.publishLocked()
+		r.scheduleAutomaticDeal()
+	}()
+}
+
 func (r *room) syncEndlessRosterLocked(next domain.MatchState) {
 	if r.config.Mode != domain.ModeEndless {
 		return

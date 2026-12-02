@@ -218,7 +218,7 @@ func (c Catalog) RuleDeck() []RuleID {
 // strategy was selected before play. Endless uses the whole curated deck.
 func (c Catalog) EvolutionDeck(mode MatchMode, initial ...RuleID) []RuleID {
 	all := c.RuleDeck()
-	if mode == ModeEndless {
+	if mode == ModeEndless || mode == ModeCustom {
 		return all
 	}
 	partnershipSelected := false

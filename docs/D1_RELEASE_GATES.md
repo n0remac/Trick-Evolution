@@ -18,6 +18,9 @@ With Chromium or Chrome installed, choose **one** browser mode for a run:
 
 ```sh
 scripts/test-release.sh --browser-smoke
+scripts/test-release.sh --browser-custom-smoke
+scripts/test-release.sh --browser-invite-smoke
+scripts/test-release.sh --browser-matching-smoke
 scripts/test-release.sh --browser-lifecycle-smoke
 scripts/test-release.sh --browser-bot-smoke
 scripts/test-release.sh --browser-full

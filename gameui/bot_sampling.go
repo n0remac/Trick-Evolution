@@ -28,7 +28,7 @@ type preparedObservation struct {
 func prepareObservation(observation BotObservation, catalog domain.Catalog) (preparedObservation, error) {
 	view := observation.View
 	public := view.Public
-	config := domain.Config{Mode: public.Mode, HandSize: public.HandSize, RevealEvery: public.RevealEvery, MaxHands: public.MaxHands, InitialRules: append([]domain.RuleID(nil), public.InitialRules...)}
+	config := domain.Config{Mode: public.Mode, Cadence: public.Cadence, HandSize: public.HandSize, RevealEvery: public.RevealEvery, MaxHands: public.MaxHands, InitialRules: append([]domain.RuleID(nil), public.InitialRules...)}
 	dealSize := public.DealSize
 	if dealSize == 0 { // Older unit fixtures omit the frozen hand projection.
 		dealSize = config.HandSize

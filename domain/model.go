@@ -87,7 +87,8 @@ type Play struct {
 
 type Config struct {
 	Mode         MatchMode
-	OpenRounds   int // Legacy replay setting; Endless score milestones now use a fixed three-round cadence.
+	Cadence      RuleCadence // Custom only; zero value keeps legacy finite snapshots intact.
+	OpenRounds   int         // Legacy replay setting; Endless score milestones now use a fixed three-round cadence.
 	HandSize     int
 	RevealEvery  int      // Completed hands between rule reveals.
 	MaxHands     int      // The match ends after this many completed hands.
@@ -99,6 +100,14 @@ type MatchMode string
 const (
 	ModeFinite  MatchMode = ""
 	ModeEndless MatchMode = "endless"
+	ModeCustom  MatchMode = "custom"
+)
+
+type RuleCadence string
+
+const (
+	CadenceFixed     RuleCadence = "fixed"
+	CadenceScheduled RuleCadence = "scheduled"
 )
 
 func DefaultConfig() Config {
@@ -106,8 +115,11 @@ func DefaultConfig() Config {
 }
 
 func (c Config) Validate(seatCount int) error {
-	if c.Mode != ModeFinite && c.Mode != ModeEndless {
+	if c.Mode != ModeFinite && c.Mode != ModeEndless && c.Mode != ModeCustom {
 		return fmt.Errorf("unknown match mode %q", c.Mode)
+	}
+	if c.Mode == ModeCustom && c.Cadence != CadenceFixed && c.Cadence != CadenceScheduled {
+		return fmt.Errorf("custom rule cadence must be fixed or scheduled")
 	}
 	if c.OpenRounds < 0 || c.OpenRounds > 100 {
 		return fmt.Errorf("open rounds must be between 1 and 100, or zero for the default")

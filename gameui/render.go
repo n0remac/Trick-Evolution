@@ -74,13 +74,13 @@ func joinScreen(room string) *h.Node {
 				h.Label(h.T("Your name"), h.Input(h.Name("name"), h.Attr("required", ""), h.Attr("maxlength", "32"))),
 				h.Button(h.Type("submit"), h.T("Play Endless")))),
 		h.Section(h.Class("panel join"),
-			h.H2(h.T("Join a room")),
-			h.P(h.Class("muted"), h.T("Share the room code with friends, or add computer opponents when creating a room. The first player hosts.")),
+			h.H2(h.T("Create Custom Game")),
+			h.P(h.Class("muted"), h.T("Choose your starting rules and whether the game adds more. Share the room link with friends; the first player hosts.")),
 			h.Form(h.Id("join-form"), h.Class("form-grid"),
 				h.Label(h.T("Room code"), h.Input(h.Name("room"), h.Attr("required", ""), h.Attr("maxlength", "40"), h.Attr("pattern", "[A-Za-z0-9_-]+"), h.Value(room))),
 				h.Label(h.T("Your name"), h.Input(h.Name("name"), h.Attr("required", ""), h.Attr("maxlength", "32"))),
 				h.Label(h.T("Computer opponents (new room)"), h.Select(append([]*h.Node{h.Name("bots")}, options...)...)),
-				h.Button(h.Type("submit"), h.T("Join room")),
+				h.Button(h.Type("submit"), h.T("Create Custom Game")),
 			),
 		),
 	)
@@ -115,6 +115,22 @@ func draftForm(rule domain.RuleID, label, boundary string, revision uint64) *h.N
 }
 
 func renderScreen(message serverMessage, seat domain.SeatID, catalog domain.Catalog, config domain.Config) string {
+	mode := config.Mode
+	if message.Config != nil {
+		mode = message.Config.Mode
+	}
+	if message.View != nil {
+		mode = message.View.Public.Mode
+	}
+	if mode == domain.ModeCustom {
+		catalog.Definitions = append([]domain.RuleDefinition(nil), catalog.Definitions...)
+		for i := range catalog.Definitions {
+			if catalog.Definitions[i].ID == domain.RuleReveal {
+				catalog.Definitions[i].Title = "Rule Cadence"
+				catalog.Definitions[i].Text = "The host chooses fixed rules or scheduled additions in completed hands. A scheduled choice happens before the next deal."
+			}
+		}
+	}
 	if message.View != nil && message.View.Public.Mode == domain.ModeEndless {
 		catalog.Definitions = append([]domain.RuleDefinition(nil), catalog.Definitions...)
 		for i := range catalog.Definitions {
@@ -199,6 +215,9 @@ func lobbyPanel(message serverMessage, seat domain.SeatID) *h.Node {
 		if len(message.Seats) < 4 {
 			controls = append(controls, commandForm("add_bot", "Add bot", "", false, "", 0))
 		}
+		if hasBotSeat(message.Seats) {
+			controls = append(controls, commandForm("remove_bot", "Remove bot", "", false, "", 0))
+		}
 		start := []*h.Node{h.Type("button"), h.Attr("data-action", "review-start"), h.Attr("aria-haspopup", "dialog"), h.Attr("aria-controls", "rules-review"), h.T("Start game")}
 		if len(message.Seats) < 2 {
 			start = append(start, h.Attr("disabled", ""))
@@ -210,10 +229,30 @@ func lobbyPanel(message serverMessage, seat domain.SeatID) *h.Node {
 	controls = append(controls, h.Button(h.Type("button"), h.Attr("data-action", "leave-room"), h.T("Leave room")))
 	return h.Section(h.Class("panel"),
 		h.H2(h.T("Room "+message.Room)),
-		h.P(h.Class("muted"), h.T("Invite friends with this page URL or add bots. Two to four seats can play.")),
+		h.P(h.Class("muted"), h.T("Invite friends with this page URL or add bots. Two to four seats can play; partnerships need four.")),
+		roomCadence(message.Config),
 		h.Div(append([]*h.Node{h.Class("scoreboard")}, tiles...)...),
 		h.Div(append([]*h.Node{h.Class("actions")}, controls...)...),
 	)
+}
+
+func hasBotSeat(seats []seatSummary) bool {
+	for _, seat := range seats {
+		if seat.Bot {
+			return true
+		}
+	}
+	return false
+}
+
+func roomCadence(config *domain.Config) *h.Node {
+	if config == nil || config.Mode != domain.ModeCustom {
+		return h.Span()
+	}
+	if config.Cadence == domain.CadenceScheduled {
+		return h.P(h.Class("muted"), h.T(fmt.Sprintf("Custom · Add rules every %d completed hands · Host chooses or skips", config.RevealEvery)))
+	}
+	return h.P(h.Class("muted"), h.T("Custom · Fixed rules"))
 }
 
 func gamePanel(message serverMessage, seat domain.SeatID, catalog domain.Catalog) *h.Node {
@@ -272,6 +311,13 @@ func gamePanel(message serverMessage, seat domain.SeatID, catalog domain.Catalog
 	case domain.PhaseGameComplete:
 		next = "Game complete"
 	}
+	if public.Mode == domain.ModeCustom && public.Phase != domain.PhaseGameComplete {
+		if public.Cadence == domain.CadenceScheduled {
+			next += fmt.Sprintf(" · Add rules every %d hands", public.RevealEvery)
+		} else {
+			next += " · Fixed rules"
+		}
+	}
 	if public.Mode == domain.ModeEndless && public.Phase == domain.PhasePlayingTrick {
 		countdown := public.RoundLength - public.RoundHand + 1
 		if countdown < 1 {
@@ -287,9 +333,12 @@ func gamePanel(message serverMessage, seat domain.SeatID, catalog domain.Catalog
 			result = public.RecognitionNotice
 		}
 	}
-	if public.Mode == domain.ModeEndless && public.TableCue != "" {
+	if (public.Mode == domain.ModeEndless || public.Mode == domain.ModeCustom) && public.TableCue != "" {
 		showTableCue := public.Phase == domain.PhaseAwaitingChoice ||
 			(public.Phase == domain.PhaseHandComplete && public.RoundHand == 0)
+		if public.Mode == domain.ModeCustom {
+			showTableCue = public.Phase == domain.PhaseAwaitingChoice || public.Phase == domain.PhaseHandComplete
+		}
 		if public.Phase == domain.PhasePlayingTrick && public.RoundHand == 1 {
 			for _, event := range message.Events {
 				if event.Kind == domain.EventHandStarted {
@@ -448,13 +497,13 @@ func gamePanel(message serverMessage, seat domain.SeatID, catalog domain.Catalog
 			handStatus = append(handStatus, h.P(h.T(fmt.Sprintf("Next round: %d players. Everyone gets a fresh deal; carried cards reset.", public.NextRosterSize))))
 		}
 		if resolved, err := domain.EffectiveForView(public, catalog); err == nil {
-			cfg := domain.Config{HandSize: public.HandSize, RevealEvery: public.RevealEvery, MaxHands: public.MaxHands}
+			cfg := domain.Config{Mode: public.Mode, Cadence: public.Cadence, HandSize: public.HandSize, RevealEvery: public.RevealEvery, MaxHands: public.MaxHands}
 			if plan, err := domain.HandPlanForRules(cfg, len(public.Seats), resolved); err == nil {
 				handStatus = append(handStatus, h.P(h.T(fmt.Sprintf("Next hand: %d cards per player, %d played tricks.", plan.DealSize, plan.Tricks))))
 			}
 		}
 		parts = append(parts, h.Div(handStatus...))
-		if host {
+		if host && public.Mode != domain.ModeCustom {
 			removable := []*h.Node{}
 			for _, rule := range public.ActiveField {
 				if rule.Instance.Starting {
@@ -483,7 +532,11 @@ func gamePanel(message serverMessage, seat domain.SeatID, catalog domain.Catalog
 			}
 		}
 	} else if public.Phase == domain.PhaseAwaitingChoice {
-		choices := []*h.Node{h.Class("draft-choices"), h.H2(h.T("Choose a rule for the next round"))}
+		choiceTitle := "Choose a rule for the next round"
+		if public.Mode == domain.ModeCustom {
+			choiceTitle = "Choose a rule for the next hand"
+		}
+		choices := []*h.Node{h.Class("draft-choices"), h.H2(h.T(choiceTitle))}
 		if public.LastScorecard != nil && public.LastScorecard.HandNumber == public.HandNumber {
 			choices = append(choices, renderScorecard(public.LastScorecard, scoreName, "scorecard-draft"))
 		}
@@ -493,12 +546,22 @@ func gamePanel(message serverMessage, seat domain.SeatID, catalog domain.Catalog
 				if cue := public.DraftCues[id]; cue != "" {
 					card = append(card, h.P(h.Class("draft-cue"), h.T(cue)))
 				}
-				card = append(card, draftForm(id, "Take "+definition.Title, public.PendingBoundaryID, public.Revision))
+				if host {
+					card = append(card, draftForm(id, "Take "+definition.Title, public.PendingBoundaryID, public.Revision))
+				}
 				choices = append(choices, h.Div(card...))
 			}
 		}
-		choices = append(choices, draftForm("", "Keep current rules", public.PendingBoundaryID, public.Revision))
+		skipLabel := "Keep current rules"
+		if public.Mode == domain.ModeCustom {
+			skipLabel = "Skip this addition"
+		}
 		if host {
+			choices = append(choices, draftForm("", skipLabel, public.PendingBoundaryID, public.Revision))
+		} else {
+			choices = append(choices, h.P(h.T("Waiting for the host to choose or skip.")))
+		}
+		if host && public.Mode != domain.ModeCustom {
 			remove := []*h.Node{h.NewNode("summary", []*h.Node{h.T("Remove an active rule")})}
 			for _, rule := range public.ActiveField {
 				if rule.Instance.Starting {

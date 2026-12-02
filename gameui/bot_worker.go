@@ -152,6 +152,7 @@ func (r *room) runBots() {
 			} else {
 				r.publishLocked()
 				r.scheduleAutomaticDeal()
+				r.scheduleDraftTimeout()
 			}
 			r.dispatchMu.Unlock()
 			if r.config.Mode == domain.ModeEndless && (next.Phase == domain.PhaseHandComplete || next.Phase == domain.PhaseAwaitingChoice) {

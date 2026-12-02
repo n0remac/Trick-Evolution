@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"reflect"
+	"strings"
 	"time"
 )
 
@@ -97,6 +99,30 @@ func (r *runner) inviteSmoke() error {
 	if !fallbackOK {
 		return fmt.Errorf("fallback layout lost the control row or play actions")
 	}
+	if err := r.autoplay(0); err != nil {
+		return err
+	}
+	if _, _, err := r.waitBoth("Endless round-two expansion", 40*time.Second, func(a, b uiState) bool {
+		return a.Hand == 4 && b.Hand == 4 && a.HandCards == 5 && b.HandCards == 5 && containsString(a.Rules, "Expanded Hand Size") && reflect.DeepEqual(a.Rules, b.Rules)
+	}); err != nil {
+		return err
+	}
+	if _, _, err := r.waitBoth("Endless curated draft", 40*time.Second, func(a, b uiState) bool {
+		return strings.Contains(a.TurnIndicator, "Choose a rule") && strings.Contains(b.TurnIndicator, "Choose a rule")
+	}); err != nil {
+		return err
+	}
+	if err := r.stopAutoplay(); err != nil {
+		return err
+	}
+	var draftVisible bool
+	if err := page.eval(r.ctx, `Boolean(document.querySelector('.draft-choices .draft-card'))`, &draftVisible); err != nil {
+		return err
+	}
+	if !draftVisible {
+		return fmt.Errorf("Endless curated draft had no visible candidates")
+	}
 	r.steps = append(r.steps, "Invite joined the exact live Endless hand from a distinct browser seat; top bar fit portrait, landscape, desktop, and fallback; open controls and focus survived the roster update")
+	r.steps = append(r.steps, "Both invited browsers played through round two's expanded deal and saw a curated draft")
 	return r.checkConsole()
 }

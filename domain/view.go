@@ -14,6 +14,7 @@ type PublicView struct {
 	Revision          uint64
 	Phase             Phase
 	Mode              MatchMode
+	Cadence           RuleCadence
 	Round             int
 	RoundHand         int
 	RoundLength       int
@@ -92,7 +93,7 @@ func ProjectPublic(state MatchState, catalog Catalog) (PublicView, error) {
 		return PublicView{}, transitionError(ErrInvalidState, err.Error())
 	}
 	length := endlessRoundLength(state)
-	view := PublicView{Revision: state.Revision, Phase: state.Phase, Mode: state.Config.Mode, Round: state.Round, RoundHand: state.RoundHand, RoundLength: length, PendingBoundaryID: state.PendingBoundaryID, DraftOptions: append([]RuleID(nil), state.DraftOptions...), TableCue: state.TableCue, HandSize: state.Config.HandSize, DealSize: state.DealSize, TricksPerHand: state.TricksPerHand, MaxHands: state.Config.MaxHands, RevealEvery: state.Config.RevealEvery, InitialRules: append([]RuleID(nil), state.Config.InitialRules...), Dealer: state.Dealer, Leader: state.Leader,
+	view := PublicView{Revision: state.Revision, Phase: state.Phase, Mode: state.Config.Mode, Cadence: state.Config.Cadence, Round: state.Round, RoundHand: state.RoundHand, RoundLength: length, PendingBoundaryID: state.PendingBoundaryID, DraftOptions: append([]RuleID(nil), state.DraftOptions...), TableCue: state.TableCue, HandSize: state.Config.HandSize, DealSize: state.DealSize, TricksPerHand: state.TricksPerHand, MaxHands: state.Config.MaxHands, RevealEvery: state.Config.RevealEvery, InitialRules: append([]RuleID(nil), state.Config.InitialRules...), Dealer: state.Dealer, Leader: state.Leader,
 		Turn: state.Turn, HandNumber: state.HandNumber, TrickNumber: state.TrickNumber, CompletedHands: state.CompletedHands,
 		EndedEarly: state.EndedEarly, EndedBy: state.EndedBy,
 		Rules: rules.History, ActiveField: rules.ActiveField, Effective: rules.Effective, RulesRemaining: len(state.RuleDraw), CurrentTrick: append([]Play(nil), state.CurrentTrick...), TrumpSuit: state.TrumpSuit, BrokenSpades: state.BrokenSpades, BrokenHearts: state.BrokenHearts,
